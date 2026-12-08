@@ -15,14 +15,14 @@ RepoType: git
 Repo: https://github.com/amruthwo/AMBR.git
 
 Builds:
-  - versionName: 3.2.0-lite
-    versionCode: 9
-    commit: v3.2.0
+  - versionName: 3.3.0-lite
+    versionCode: 10
+    commit: v3.3.0
     subdir: app
     gradle:
       - fdroid
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 3.2.0-lite
-CurrentVersionCode: 9
+CurrentVersion: 3.3.0-lite
+CurrentVersionCode: 10

@@ -9,6 +9,9 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 
 enum class TapZone { Left, Center, Right }
 
@@ -87,6 +90,39 @@ suspend fun PointerInputScope.detectFeedGestures(
                 seekUntil = secondUp.uptimeMillis + seekWindow
             }
         }
+    }
+}
+
+/**
+ * One-finger vertical swipe: up → [onSwipe] (true), down → [onSwipe] (false). Runs in the Initial
+ * pass and only claims a quick, clearly vertical drag, so taps, double-taps, hold-for-speed and
+ * pinch-zoom keep working. Ignored while zoomed in (one finger pans then).
+ */
+suspend fun PointerInputScope.detectSwipeSkip(
+    isZoomed: () -> Boolean,
+    onSwipe: (up: Boolean) -> Unit,
+) {
+    val trigger = 72.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var travel = Offset.Zero
+        var claimed = false
+        var ignore = isZoomed()
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.count { it.pressed } > 1) ignore = true
+            val c = event.changes.firstOrNull { it.id == down.id }
+            if (!ignore && c != null) {
+                travel += c.positionChange()
+                // Claim it before hold-for-speed kicks in, and only if it's mostly vertical.
+                val quick = c.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
+                if (!claimed && quick && abs(travel.y) > viewConfiguration.touchSlop * 2 && abs(travel.y) > abs(travel.x) * 1.5f) {
+                    claimed = true
+                }
+                if (claimed) event.changes.forEach { if (it.positionChanged()) it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+        if (claimed && !ignore && abs(travel.y) > trigger) onSwipe(travel.y < 0)
     }
 }
 

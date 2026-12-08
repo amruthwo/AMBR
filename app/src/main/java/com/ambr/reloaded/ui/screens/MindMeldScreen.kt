@@ -377,6 +377,21 @@ private fun HostView(meld: MeldViewModel, onStop: () -> Unit) {
             style = MaterialTheme.typography.displayMedium.copy(letterSpacing = 6.sp),
             color = MaterialTheme.colorScheme.primary,
         )
+        // Which band the hotspot is on (5 GHz is several times faster for big videos).
+        h.hotspot?.takeIf { it.mhz > 0 }?.let { hs ->
+            val fast = hs.mhz >= 5000
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (fast) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                Text(
+                    if (fast) str(R.string.mind_meld_hotspot_fast_5_ghz_wi) else str(R.string.mind_meld_hotspot_2_4_ghz_wi),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+        }
         Spacer(Modifier.height(14.dp))
 
         Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer), modifier = Modifier.fillMaxWidth()) {

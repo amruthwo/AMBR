@@ -200,7 +200,7 @@ private fun AmbrRoot(activity: ComponentActivity) {
                 Route.Link -> LinkFolderScreen(vm, onBack = { route = Route.Home })
             }
             // Read the live feed (renames/deletes update it); fall back to the snapshot while animating out.
-            is Screen.Long -> LongPlayerScreen(vm, long ?: s.state, scaleBigBrain, holdSpeed, seekStep)
+            is Screen.Long -> LongPlayerScreen(vm, long ?: s.state, scaleBigBrain, holdSpeed, seekStep, snackbar)
             is Screen.Show -> ShowScreen(vm, s.path, snackbar, onBack = { showPath = null })
             is Screen.Feed -> FeedScreen(
                 feed = feed ?: s.state,

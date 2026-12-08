@@ -126,7 +126,6 @@ fun ShowScreen(vm: AmbrViewModel, path: String, snackbar: androidx.compose.mater
     var renamingVideo by remember { mutableStateOf<Video?>(null) }
     var deletingVideo by remember { mutableStateOf<Video?>(null) }
     val favorites by vm.favorites.collectAsStateWithLifecycle()
-    val everyFolder by vm.allFolders.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     // Up next: the first half-watched video, else the first unwatched one.
     val next = playlist.firstOrNull { progress[it.path]?.let { p -> !p.watched && p.positionMs > 5_000 } == true }
@@ -266,11 +265,7 @@ fun ShowScreen(vm: AmbrViewModel, path: String, snackbar: androidx.compose.mater
         MoveSheet(
             video = v,
             // This show's folders first, then every other folder (Brain Rot feeds, other shows, their seasons).
-            folders = run {
-                val mine = (listOf(show.folder) + show.seasons).map { it.path }.toSet()
-                val others = everyFolder.filter { !it.isVirtual && it.path !in mine }
-                (listOf(show.folder) + show.seasons + others).filter { it.path != v.folderPath }
-            },
+            folders = vm.moveTargets(v),
             onDismiss = { moving = null },
             onMove = { f -> moving = null; vm.move(v, f) },
         )

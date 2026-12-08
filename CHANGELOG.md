@@ -2,6 +2,12 @@
 
 All notable changes to AMBR. Versions follow `versionName` (versionCode in brackets).
 
+## 3.3.0 (10)
+- **Big Brain player ⋮ menu**: Favorite, Share, Video size, Rename, Move to…, Cram, Delete for the video that's playing. Renaming (or moving to another season) keeps it playing; deleting it, or moving it out of the show, goes on to the next episode.
+- **Swipe up** in the Big Brain player for the next episode, **swipe down** for the previous one.
+- **Mind Meld hotspot on 5 GHz**: "Make a hotspot" now starts a Wi-Fi Direct group on 5 GHz, which is several times faster for big videos. Android's local-only hotspot, used before, picks the band itself and often chooses 2.4 GHz. Phones that can't do 5 GHz fall back to the old hotspot. The host screen shows which band it got, and the joining phone says which band it connected on.
+- Mind Meld: with a hotspot, the hotspot's address is listed first (faster joining; correct address for computers).
+
 ## 3.2.0 (9)
 ### Add folders from your phone
 - **+ → Add a folder from your phone** links an existing folder (TV, Movies, Download, a channel…) without copying or moving anything. Pick Big Brain or Brain Rot; sub-folders become seasons (Big Brain) or their own feeds (Brain Rot).

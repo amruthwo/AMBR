@@ -337,6 +337,24 @@ class AmbrViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Same for an open Big Brain player (the player syncs its queue to this list). */
+    private fun replaceInLong(old: Video, transform: (Video) -> Video?) {
+        _long.update { l ->
+            l?.copy(playlist = l.playlist.mapNotNull { if (it.path == old.path) transform(it) else it })
+        }
+    }
+
+    /**
+     * Where a video can be moved: the folders of its own show first (when it's in one), then every
+     * other real folder: Brain Rot folders, other shows and their seasons.
+     */
+    fun moveTargets(v: Video): List<VideoFolder> {
+        val all = allFolders.value.filter { !it.isVirtual }
+        val root = bigBrainRootOf(v.path)
+        val mine = if (root == null) emptyList() else all.filter { it.path == root || it.path.startsWith(root + File.separator) }
+        return (mine + (all - mine.toSet())).filter { it.path != v.folderPath }
+    }
+
     // -------------------------------------------------------------- favorites
 
     private fun setFavorites(set: Set<String>) {
@@ -374,6 +392,7 @@ class AmbrViewModel(app: Application) : AndroidViewModel(app) {
                 movePathInFavorites(video.path, renamed.path)
                 progressStore.move(video.path, renamed.path)
                 replaceInFeed(video) { renamed }
+                replaceInLong(video) { renamed }
                 say(str(R.string.ambr_renamed_to_x, renamed.title))
             }
             .onFailure { failed(it, str(R.string.ambr_failed_to_rename)) }
@@ -388,6 +407,9 @@ class AmbrViewModel(app: Application) : AndroidViewModel(app) {
                 progressStore.move(video.path, moved.path)
                 val virtualFeed = _feed.value?.folder?.isVirtual == true
                 replaceInFeed(video) { if (virtualFeed) moved else null }
+                // Still in the same show (e.g. another season): it stays in the queue; otherwise it leaves.
+                val root = bigBrainRootOf(video.path)
+                replaceInLong(video) { if (root != null && bigBrainRootOf(moved.path) == root) moved else null }
                 say(str(R.string.ambr_moved_to_x, dest.name))
             }
             .onFailure { failed(it, str(R.string.ambr_failed_to_move)) }
@@ -400,6 +422,7 @@ class AmbrViewModel(app: Application) : AndroidViewModel(app) {
             .onSuccess {
                 movePathInFavorites(video.path, null)
                 replaceInFeed(video) { null }
+                replaceInLong(video) { null }
                 say(str(R.string.ambr_deleted))
             }
             .onFailure { failed(it, str(R.string.ambr_failed_to_delete)) }

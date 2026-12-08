@@ -8,6 +8,19 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import com.ambr.reloaded.ui.components.detectSwipeSkip
+import com.ambr.reloaded.data.Video
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -106,12 +119,14 @@ private val SPEEDS = listOf(1f, 1.25f, 1.5f, 2f, 0.75f)
  * through the playlist and remembers where you stopped in every video.
  */
 @Composable
-fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: VideoScale, holdSpeed: Float, seekStepSeconds: Int) {
+fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: VideoScale, holdSpeed: Float, seekStepSeconds: Int, snackbar: androidx.compose.material3.SnackbarHostState) {
     ImmersiveMode()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val playlist = state.playlist
+    // The listener below outlives recompositions: it must always see the current queue.
+    val live = androidx.compose.runtime.rememberUpdatedState(playlist)
 
     val player = remember(state.key) {
         ExoPlayer.Builder(context).build().apply {
@@ -139,9 +154,14 @@ fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: V
     var flash by remember { mutableStateOf<String?>(null) }
     var flashKey by remember { mutableIntStateOf(0) }
     val video = playlist.getOrNull(index)
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<Video?>(null) }
+    var moving by remember { mutableStateOf<Video?>(null) }
+    var deleting by remember { mutableStateOf<Video?>(null) }
 
     fun save() {
-        val v = playlist.getOrNull(player.currentMediaItemIndex) ?: return
+        val v = live.value.getOrNull(player.currentMediaItemIndex) ?: return
         vm.saveProgress(v.path, player.currentPosition, player.duration)
     }
     fun close() { save(); vm.closeLong() }
@@ -159,20 +179,20 @@ fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: V
             override fun onPlaybackStateChanged(st: Int) {
                 if (st == Player.STATE_READY) duration = player.duration.coerceAtLeast(0)
                 if (st == Player.STATE_ENDED) {
-                    playlist.getOrNull(player.currentMediaItemIndex)?.let { vm.saveProgress(it.path, duration, duration) }
+                    live.value.getOrNull(player.currentMediaItemIndex)?.let { vm.saveProgress(it.path, duration, duration) }
                     ended = true; controls = true
                 }
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 // The video we just left: finished if it auto-advanced, else remember the spot.
-                playlist.getOrNull(index)?.let { prev ->
+                live.value.getOrNull(index)?.let { prev ->
                     if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) vm.saveProgress(prev.path, duration, duration)
                 }
                 index = player.currentMediaItemIndex
                 ended = false
                 duration = 0L
                 // Resume a half-watched next episode where you left it.
-                playlist.getOrNull(index)?.let { v ->
+                live.value.getOrNull(index)?.let { v ->
                     vm.progressOf(v.path)?.takeIf { !it.watched && it.positionMs > 5_000 }?.let { player.seekTo(it.positionMs) }
                 }
             }
@@ -192,9 +212,37 @@ fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: V
     LaunchedEffect(Unit) { while (true) { withFrameMillis { position = player.currentPosition } } }
     LaunchedEffect(Unit) { while (true) { delay(5_000); if (player.isPlaying) save() } }
     // Controls fade away while playing.
-    LaunchedEffect(controls, isPlaying, flashKey) {
-        if (controls && isPlaying) { delay(3_500); controls = false }
+    // (Not while the ⋮ menu or one of its dialogs is open.)
+    val editing = menu || renaming != null || moving != null || deleting != null
+    LaunchedEffect(controls, isPlaying, flashKey, editing) {
+        if (controls && isPlaying && !editing) { delay(3_500); controls = false }
     }
+
+    // Keep the player's queue in step with the list: a renamed episode (or one moved to another
+    // season) keeps playing from the same spot; a deleted one, or one moved out of the show, leaves
+    // and the next episode starts.
+    LaunchedEffect(playlist) {
+        if (playlist.isEmpty()) { vm.closeLong(); return@LaunchedEffect }
+        var i = 0
+        while (i < player.mediaItemCount) {
+            val have = player.getMediaItemAt(i).localConfiguration?.uri
+            val want = playlist.getOrNull(i)?.uri
+            when {
+                have == want -> i++
+                player.mediaItemCount > playlist.size -> player.removeMediaItem(i)
+                want != null -> {
+                    val current = i == player.currentMediaItemIndex
+                    val pos = player.currentPosition
+                    player.replaceMediaItem(i, MediaItem.fromUri(want))
+                    if (current) player.seekTo(i, pos)
+                    i++
+                }
+                else -> i++
+            }
+        }
+        index = player.currentMediaItemIndex.coerceIn(0, playlist.lastIndex)
+    }
+
     LaunchedEffect(flashKey) { if (flashKey > 0) { delay(900); flash = null } }
 
     // Rotate button: lock landscape for wide videos, back to normal when leaving.
@@ -217,6 +265,15 @@ fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: V
         player.seekTo(target); position = target
     }
     fun showFlash(text: String) { flash = text; flashKey++ }
+
+    fun skip(next: Boolean) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (next) {
+            if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); showFlash(str(R.string.long_player_next_2)) } else showFlash(str(R.string.long_player_last_episode))
+        } else {
+            if (player.hasPreviousMediaItem()) { player.seekToPreviousMediaItem(); showFlash(str(R.string.long_player_previous_2)) } else showFlash(str(R.string.long_player_first_episode))
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
         BoxWithConstraints(
@@ -260,6 +317,9 @@ fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: V
                     )
                 }
                 .pointerInput(player) {
+                    detectSwipeSkip(isZoomed = { zoom.value > 1.01f }, onSwipe = { up -> skip(next = up) })
+                }
+                .pointerInput(player) {
                     detectFeedGestures(
                         onTap = { controls = !controls },
                         onSeek = { forward ->
@@ -296,18 +356,61 @@ fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: V
                     IconButton(onClick = { close() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, str(R.string.cram_back), tint = Color.White) }
                     Column(Modifier.weight(1f)) {
                         Text(video?.title.orEmpty(), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(str(R.string.long_player_x_x_of_x, state.title, index + 1, playlist.size), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        Text(str(R.string.long_player_x_x_of_x, state.title, index + 1, playlist.size), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = {
                         speedIndex = (speedIndex + 1) % SPEEDS.size
                         showFlash(str(R.string.long_player_speed_x, SPEEDS[speedIndex]))
                     }) { Text("${SPEEDS[speedIndex]}×", color = Color.White) }
-                    IconButton(onClick = {
-                        val n = scale.next(); vm.setScaleBigBrain(n); showFlash(str(R.string.long_player_video_size_x, n.label))
-                    }) { Icon(scale.icon, str(R.string.long_player_video_size_x, scale.label), tint = Color.White) }
                     IconButton(onClick = { landscape = !landscape }) { Icon(Icons.Rounded.ScreenRotation, str(R.string.long_player_rotate), tint = Color.White) }
                     IconButton(onClick = { muted = !muted }) {
                         Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, if (muted) str(R.string.video_unmute) else str(R.string.video_mute), tint = Color.White)
+                    }
+                    // Same actions as the episode list's ⋮, for the video that's playing.
+                    Box {
+                        IconButton(onClick = { menu = true }, enabled = video != null) {
+                            Icon(Icons.Rounded.MoreVert, str(R.string.home_more), tint = Color.White)
+                        }
+                        val v = video
+                        if (v != null) DropdownMenu(menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(20.dp)) {
+                            val fav = v.path in favorites
+                            DropdownMenuItem(
+                                text = { Text(if (fav) str(R.string.show_remove_from_favorites) else str(R.string.show_add_to_favorites)) },
+                                leadingIcon = { Icon(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null) },
+                                onClick = { menu = false; vm.toggleFavorite(v) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(str(R.string.video_share)) },
+                                leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                                onClick = { menu = false; com.ambr.reloaded.data.ShareOut.share(context, listOf(v)) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(str(R.string.long_player_video_size_x, scale.label)) },
+                                leadingIcon = { Icon(scale.icon, null) },
+                                // Stays open, so you can tap through the sizes and watch the video change.
+                                onClick = { val n = scale.next(); vm.setScaleBigBrain(n); showFlash(str(R.string.long_player_video_size_x, n.label)) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(str(R.string.rename)) },
+                                leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },
+                                onClick = { menu = false; renaming = v },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(str(R.string.video_move_to)) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) },
+                                onClick = { menu = false; moving = v },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(str(R.string.folder_cram)) },
+                                leadingIcon = { Icon(Icons.Rounded.Compress, null) },
+                                onClick = { menu = false; vm.cramQuick(listOf(v)) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(str(R.string.delete), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = { menu = false; deleting = v },
+                            )
+                        }
                     }
                 }
 
@@ -378,6 +481,21 @@ fun LongPlayerScreen(vm: AmbrViewModel, state: AmbrViewModel.LongState, scale: V
                 }
             }
         }
+
+        // Confirmations ("Moved to…", "Renamed…") show above the controls.
+        androidx.compose.material3.SnackbarHost(
+            snackbar,
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp).displayCutoutPadding(),
+        )
+    }
+
+    renaming?.let { v ->
+        RenameDialog(v, onDismiss = { renaming = null }, onConfirm = { renaming = null; vm.rename(v, it) })
+    }
+    moving?.let { v ->
+        MoveSheet(v, vm.moveTargets(v), onDismiss = { moving = null }, onMove = { f -> moving = null; vm.move(v, f) })
+    }
+    deleting?.let { v ->
+        DeleteDialog(v, onDismiss = { deleting = null }, onConfirm = { deleting = null; vm.delete(v) })
     }
 }
-

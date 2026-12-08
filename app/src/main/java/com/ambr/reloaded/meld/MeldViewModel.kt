@@ -146,7 +146,7 @@ class MeldViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 MeldNet.stopHotspot()
             }
-            val addrs = MeldNet.localAddresses()
+            val addrs = MeldNet.localAddresses(hotspotFirst = hotspot != null)
             val invite = MeldInvite(addrs, s.listeningPort, s.token, myName, hotspot?.ssid, hotspot?.pass, hotspot?.wpa3 == true)
             _host.value = HostInfo(addrs.map { "http://$it:${s.listeningPort}" }, s.listeningPort, s.code, invite, hotspot)
             if (!useHotspot) MeldNet.advertise(getApplication(), myName, s.listeningPort)
@@ -193,6 +193,7 @@ class MeldViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             delay(800)
+            MeldNet.frequencyOf(getApplication(), net)?.let { say(if (it >= 5000) str(R.string.meld_joined_on_5_ghz_wi) else str(R.string.meld_joined_on_2_4_ghz)) }
             base = MeldClient.reach(invite.hosts, invite.port)
         }
         if (base == null) {

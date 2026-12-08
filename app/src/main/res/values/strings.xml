@@ -455,4 +455,12 @@
     <string name="settings_none_yet_tap_on_the">None yet. Tap + on the home screen → “Add a folder from your phone” to use videos where they already are.</string>
     <string name="settings_remove_from_ambr">Remove from AMBR</string>
     <string name="settings_removing_a_folder_from_ambr">Removing a folder from AMBR never deletes its videos.</string>
+    <string name="long_player_next_2">Next ▶▶</string>
+    <string name="long_player_last_episode">Last episode</string>
+    <string name="long_player_previous_2">◀◀ Previous</string>
+    <string name="long_player_first_episode">First episode</string>
+    <string name="mind_meld_hotspot_fast_5_ghz_wi">Hotspot: fast 5 GHz Wi-Fi</string>
+    <string name="mind_meld_hotspot_2_4_ghz_wi">Hotspot: 2.4 GHz Wi-Fi (this phone wouldn\'t do 5 GHz)</string>
+    <string name="meld_joined_on_5_ghz_wi">Joined on 5 GHz Wi-Fi (fast)</string>
+    <string name="meld_joined_on_2_4_ghz">Joined on 2.4 GHz Wi-Fi</string>
 </resources>

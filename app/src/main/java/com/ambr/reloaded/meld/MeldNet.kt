@@ -11,6 +11,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -61,15 +64,27 @@ data class MeldInvite(
     }
 }
 
-data class HotspotInfo(val ssid: String, val pass: String, val wpa3: Boolean)
+/** [mhz]: the channel it's broadcasting on (5000+ = 5 GHz), or 0 if Android didn't say. */
+data class HotspotInfo(val ssid: String, val pass: String, val wpa3: Boolean, val mhz: Int = 0)
 
 object MeldNet {
-    /** Every private IPv4 address this phone has (Wi-Fi, hotspot…), Wi-Fi-looking ones first. */
-    fun localAddresses(): List<String> = runCatching {
+    /**
+     * Every private IPv4 address this phone has (Wi-Fi, hotspot…). Normally Wi-Fi first; with
+     * [hotspotFirst], the hotspot's own address (Wi-Fi Direct "p2p…", Samsung "swlan…", "ap…") leads,
+     * since that's the one people joining the hotspot can reach.
+     */
+    fun localAddresses(hotspotFirst: Boolean = false): List<String> = runCatching {
+        fun isHotspot(name: String) = name.startsWith("p2p") || name.startsWith("swlan") || name.startsWith("ap") || name.startsWith("softap")
         NetworkInterface.getNetworkInterfaces().toList()
             .filter { it.isUp && !it.isLoopback }
             .flatMap { ni -> ni.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.map { ni.name to it.hostAddress!! } }
-            .sortedBy { (name, _) -> if (name.startsWith("wlan")) 0 else 1 }
+            .sortedBy { (name, _) ->
+                when {
+                    hotspotFirst && isHotspot(name) -> 0
+                    name.startsWith("wlan") -> 1
+                    else -> 2
+                }
+            }
             .map { it.second }
             .distinct()
     }.getOrDefault(emptyList())
@@ -85,10 +100,75 @@ object MeldNet {
     // ---------------------------------------------------------------- hotspot
 
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private var p2p: WifiP2pManager? = null
+    private var p2pChannel: WifiP2pManager.Channel? = null
 
-    /** Starts Android's private "local-only" hotspot (no internet sharing, random name + password). */
+    /**
+     * Starts a private hotspot for Mind Meld (no internet sharing, random name + password).
+     *
+     * First choice: a Wi-Fi Direct group on 5 GHz. Apps can ask for the band there, and 5 GHz is
+     * several times faster for big videos. Other phones and computers join it like any Wi-Fi.
+     * Fallback: Android's "local-only hotspot", where Android picks the band (often 2.4 GHz).
+     */
+    suspend fun startHotspot(context: Context): HotspotInfo {
+        if (Build.VERSION.SDK_INT >= 29) {
+            runCatching { startFastGroup(context) }
+                .onFailure { android.util.Log.w("AMBR", "Wi-Fi Direct hotspot failed, falling back", it) }
+                .getOrNull()?.let { return it }
+        }
+        return startLocalOnly(context)
+    }
+
+    @androidx.annotation.RequiresApi(29)
     @SuppressLint("MissingPermission")
-    suspend fun startHotspot(context: Context): HotspotInfo = suspendCancellableCoroutine { cont ->
+    private suspend fun startFastGroup(context: Context): HotspotInfo? {
+        val mgr = context.getSystemService(WifiP2pManager::class.java) ?: return null
+        val ch = mgr.initialize(context.applicationContext, Looper.getMainLooper(), null) ?: return null
+        p2p = mgr; p2pChannel = ch
+        val rnd = java.security.SecureRandom()
+        val chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        fun random(n: Int) = (1..n).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+        // Android requires the "DIRECT-xy" prefix for Wi-Fi Direct network names.
+        val config = WifiP2pConfig.Builder()
+            .setNetworkName("DIRECT-${random(2)}-AMBR")
+            .setPassphrase(random(12))
+            .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ)
+            .build()
+        val created = suspendCancellableCoroutine { cont ->
+            mgr.createGroup(ch, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { if (cont.isActive) cont.resume(true) }
+                override fun onFailure(reason: Int) { if (cont.isActive) cont.resume(false) }
+            })
+        }
+        if (!created) { closeP2p(); return null }
+        // Wait for the group to come up (it reports its name, password and channel).
+        val group = withTimeoutOrNull(8_000) {
+            var g: WifiP2pGroup? = null
+            while (g == null || !g.isGroupOwner || g.passphrase.isNullOrEmpty()) {
+                g = suspendCancellableCoroutine { cont -> mgr.requestGroupInfo(ch) { cont.resume(it) } }
+                if (g == null || !g.isGroupOwner) kotlinx.coroutines.delay(250)
+            }
+            g
+        }
+        if (group == null) { stopP2pGroup(); return null }
+        return HotspotInfo(group.networkName, group.passphrase.orEmpty(), wpa3 = false, mhz = group.frequency)
+    }
+
+    private fun stopP2pGroup() {
+        val mgr = p2p ?: return
+        val ch = p2pChannel ?: return
+        runCatching { mgr.removeGroup(ch, null) }
+        closeP2p()
+    }
+
+    private fun closeP2p() {
+        if (Build.VERSION.SDK_INT >= 27) runCatching { p2pChannel?.close() }
+        p2pChannel = null; p2p = null
+    }
+
+    /** Android's own private hotspot. Android chooses the band. */
+    @SuppressLint("MissingPermission")
+    private suspend fun startLocalOnly(context: Context): HotspotInfo = suspendCancellableCoroutine { cont ->
         val wm = context.applicationContext.getSystemService(WifiManager::class.java)
         wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
             override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
@@ -118,7 +198,19 @@ object MeldNet {
     fun stopHotspot() {
         runCatching { reservation?.close() }
         reservation = null
+        stopP2pGroup()   // only ever our own group: p2p is set only after we created one
     }
+
+    /** The channel frequency (MHz) of the Wi-Fi network [net], or null if Android won't say. */
+    fun frequencyOf(context: Context, net: Network): Int? = runCatching {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            (cm.getNetworkCapabilities(net)?.transportInfo as? android.net.wifi.WifiInfo)?.frequency
+        } else {
+            @Suppress("DEPRECATION")
+            context.applicationContext.getSystemService(WifiManager::class.java).connectionInfo?.frequency
+        }
+    }.getOrNull()?.takeIf { it > 0 }
 
     // ------------------------------------------------------- joining hotspots
 
